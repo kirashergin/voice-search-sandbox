@@ -3,12 +3,44 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { performance } = require('perf_hooks');
+const { Worker } = require('worker_threads');
 const engines = require('./engines');
 
 let win = null;
-let session = null;
+let worker = null;
 let sessionKind = null;
 let buf = []; // все входящие Float32-чанки записи
+const INTERIM_WINDOW_SEC = 12; // ограничение окна псевдо-realtime, чтобы не зависало на длинном
+
+// ---- worker пул запросов ----
+let reqSeq = 0;
+const pending = new Map();
+function startWorker() {
+  worker = new Worker(path.join(__dirname, 'asr-worker.js'), {
+    workerData: { modelsDir: engines.modelsDir() },
+  });
+  worker.on('message', (m) => {
+    if (m.type === 'partial') {
+      if (win && !win.isDestroyed()) win.webContents.send('result:partial', { text: m.text, endpoint: m.endpoint });
+    } else if (m.type === 'done' || m.type === 'selected') {
+      const p = pending.get(m.reqId); if (p) { pending.delete(m.reqId); p.resolve(m); }
+    } else if (m.type === 'error') {
+      const p = pending.get(m.reqId); if (p) { pending.delete(m.reqId); p.reject(new Error(m.error)); }
+      else log('worker: ' + m.error);
+    }
+  });
+  worker.on('error', (e) => log('worker error: ' + e.message));
+}
+function call(type, payload = {}, transfer) {
+  const reqId = ++reqSeq;
+  return new Promise((resolve, reject) => {
+    pending.set(reqId, { resolve, reject });
+    worker.postMessage({ type, reqId, ...payload }, transfer || []);
+  });
+}
+function post(type, payload = {}, transfer) {
+  worker.postMessage({ type, ...payload }, transfer || []);
+}
 
 // ---------- настройки ----------
 function defaultsPath() {
@@ -50,16 +82,12 @@ function log(msg) {
   if (win && !win.isDestroyed()) win.webContents.send('engine:log', msg);
 }
 
-// ---------- сессия ----------
-function freeSession() {
-  if (session) { try { session.free(); } catch {} }
-  session = null; sessionKind = null; buf = [];
-}
-function selectEngine(id) {
-  freeSession();
+// ---------- сессия (в воркере) ----------
+async function selectEngine(id) {
+  buf = [];
   const t0 = performance.now();
-  session = engines.createSession(id, settings);
-  sessionKind = session.kind;
+  const r = await call('select', { id, settings });
+  sessionKind = r.kind;
   settings.engine = id;
   const ms = Math.round(performance.now() - t0);
   log(`Движок «${id}» (${sessionKind}) загружен за ${ms} мс`);
@@ -97,49 +125,44 @@ function createWindow() {
 // ---------- IPC ----------
 ipcMain.handle('engines:list', () => engines.listEngines());
 ipcMain.handle('settings:get', () => settings);
-ipcMain.handle('settings:set', (_e, patch) => {
+ipcMain.handle('settings:set', async (_e, patch) => {
   const prevEngine = settings.engine;
   const prevThreads = settings.numThreads;
   const prevTone = JSON.stringify(settings.tone);
   settings = deepMerge(settings, patch || {});
   saveSettings();
-  // пересоздаём сессию, если изменились потоки/endpoint
-  if (session && (settings.numThreads !== prevThreads || JSON.stringify(settings.tone) !== prevTone)) {
-    try { selectEngine(settings.engine); } catch (e) { log('rebuild: ' + e.message); }
-  }
-  if (settings.engine !== prevEngine) {
-    try { selectEngine(settings.engine); } catch (e) { log('select: ' + e.message); }
+  // пересоздаём сессию, если изменились движок/потоки/endpoint
+  const needRebuild = settings.engine !== prevEngine
+    || settings.numThreads !== prevThreads
+    || JSON.stringify(settings.tone) !== prevTone;
+  if (needRebuild && sessionKind) {
+    try { await selectEngine(settings.engine); } catch (e) { log('rebuild: ' + e.message); }
   }
   return settings;
 });
 ipcMain.handle('engine:select', (_e, { id }) => selectEngine(id));
 
 ipcMain.on('audio:chunk', (_e, samples) => {
-  if (!session) return;
+  if (!worker) return;
   const arr = samples instanceof Float32Array ? samples : new Float32Array(samples);
   buf.push(arr);
-  if (sessionKind === 'online') {
-    try {
-      const { partial, endpoint } = session.feed(arr);
-      win.webContents.send('result:partial', { text: partial, endpoint });
-    } catch (err) { log('online feed: ' + err.message); }
-  }
+  if (sessionKind === 'online') post('feed', { samples: arr }); // распознавание в воркере, main не блокируется
 });
 
 ipcMain.handle('audio:start', () => { buf = []; return true; });
 
-// Псевдо-realtime для offline-движка (GigaAM): декод накопленного буфера «на лету».
-ipcMain.handle('audio:interim', () => {
-  if (!session || sessionKind !== 'offline' || !buf.length) return { text: '' };
+// Псевдо-realtime для offline-движка (GigaAM): декод ПОСЛЕДНЕГО ОКНА, а не всего буфера.
+ipcMain.handle('audio:interim', async () => {
+  if (!worker || sessionKind !== 'offline' || !buf.length) return { text: '' };
   const all = concatBuf();
-  let text = '';
-  try { text = session.decode(all); } catch (err) { log('interim: ' + err.message); }
-  win.webContents.send('result:partial', { text });
-  return { text };
+  const maxLen = INTERIM_WINDOW_SEC * 16000;
+  const wnd = all.length > maxLen ? all.subarray(all.length - maxLen).slice(0) : all;
+  try { const r = await call('interim', { samples: wnd }); return { text: r.text }; }
+  catch (e) { log('interim: ' + e.message); return { text: '' }; }
 });
 
-ipcMain.handle('audio:stop', () => {
-  if (!session) return { text: '', latencyMs: 0, kind: sessionKind };
+ipcMain.handle('audio:stop', async () => {
+  if (!worker) return { text: '', latencyMs: 0, kind: sessionKind };
   const all = concatBuf();
   buf = [];
   const audioSeconds = Number((all.length / 16000).toFixed(2));
@@ -148,27 +171,25 @@ ipcMain.handle('audio:stop', () => {
   const t0 = performance.now();
   let text = '';
   try {
-    if (sessionKind === 'offline') text = session.decode(all);
-    else text = session.finalize();
+    const r = await call('final', sessionKind === 'offline' ? { samples: all } : {});
+    text = r.text || '';
   } catch (err) { log('decode: ' + err.message); }
-  return {
-    text, kind: sessionKind, audioSeconds,
-    latencyMs: Math.round(performance.now() - t0),
-  };
+  return { text, kind: sessionKind, audioSeconds, latencyMs: Math.round(performance.now() - t0) };
 });
 
 // ---------- старт ----------
 app.whenReady().then(() => {
   loadSettings();
+  startWorker();
   createWindow();
   // автозагрузка выбранного движка, если доступен
-  win.webContents.once('did-finish-load', () => {
+  win.webContents.once('did-finish-load', async () => {
     const info = engines.listEngines();
     const wanted = info.engines.find((e) => e.id === settings.engine && e.available)
       || info.engines.find((e) => e.available);
-    if (wanted) { try { selectEngine(wanted.id); } catch (e) { log(e.message); } }
     win.webContents.send('ready', { info, settings });
+    if (wanted) { try { await selectEngine(wanted.id); } catch (e) { log(e.message); } }
   });
 });
-app.on('window-all-closed', () => { freeSession(); if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => { if (worker) worker.terminate(); if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

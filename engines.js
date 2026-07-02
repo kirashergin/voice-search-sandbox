@@ -14,8 +14,13 @@ try {
   sherpaError = e.message;
 }
 
-// Папка с моделями: рядом с приложением (dev) или в resources (упакованное).
+// Явный override пути к моделям (для worker-потока, где process.resourcesPath недоступен).
+let MODELS_OVERRIDE = null;
+function setModelsDir(d) { MODELS_OVERRIDE = d || null; }
+
+// Папка с моделями: override → рядом с приложением (dev) → resources (упакованное).
 function modelsDir() {
+  if (MODELS_OVERRIDE) return MODELS_OVERRIDE;
   const candidates = [
     path.join(__dirname, 'models'),
     process.resourcesPath ? path.join(process.resourcesPath, 'models') : null,
@@ -177,4 +182,4 @@ function createSession(id, settings = {}) {
   };
 }
 
-module.exports = { listEngines, createSession };
+module.exports = { listEngines, createSession, setModelsDir, modelsDir };
