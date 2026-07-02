@@ -1,0 +1,23 @@
+{
+  "name": "voice-search-sandbox",
+  "version": "0.1.0",
+  "description": "A/B sandbox for offline Russian ASR (GigaAM-v3 vs T-one) via sherpa-onnx in Electron. CPU-only, tuned for a poor in-enclosure kiosk mic.",
+  "main": "main.js",
+  "productName": "VoiceSearchSandbox",
+  "scripts": {
+    "start": "electron .",
+    "fetch-model": "node scripts/fetch-model.mjs",
+    "pack:win": "electron-packager . VoiceSearchSandbox --platform=win32 --arch=x64 --out=dist --overwrite --prune=true --extra-resource=models --ignore=\"(^/dist$|^/models$|^/scratchpad$|\\.wav$)\"",
+    "pack:linux": "electron-packager . VoiceSearchSandbox --platform=linux --arch=x64 --out=dist --overwrite --prune=true --extra-resource=models --ignore=\"(^/dist$|^/models$|^/scratchpad$|\\.wav$)\"",
+    "pack:all": "npm run pack:win && npm run pack:linux"
+  },
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "^33.2.0"
+  },
+  "dependencies": {
+    "sherpa-onnx": "^1.13.3"
+  }
+}

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Voice Search Sandbox — RU offline ASR для киосков</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 15px/1.5 -apple-system, Segoe UI, Roboto, sans-serif; background: #0f1216; color: #e6e9ef; padding: 20px 24px; }
+    h1 { font-size: 19px; margin: 0 0 2px; }
+    .sub { color: #8b93a1; font-size: 13px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: 1fr 340px; gap: 16px; align-items: start; }
+    .card { background: #171b22; border: 1px solid #232935; border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+    .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #8b93a1; margin: 0 0 12px; }
+    label { font-size: 13px; color: #aab2c0; }
+    select, button, input[type=text] { font: inherit; background: #1e2430; color: #e6e9ef; border: 1px solid #313a4a; border-radius: 8px; padding: 8px 12px; }
+    select, input[type=text] { width: 100%; }
+    button { cursor: pointer; }
+    button.primary { background: #2f6df6; border-color: #2f6df6; font-weight: 600; padding: 16px 30px; font-size: 17px; }
+    button.primary.rec { background: #e5484d; border-color: #e5484d; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; margin-bottom: 4px; }
+    .meter { height: 14px; background: #232935; border-radius: 7px; overflow: hidden; flex: 1; min-width: 160px; }
+    .meter > i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg,#3ecf8e,#e5b23e,#e5484d); transition: width .09s linear; }
+    .chk { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; cursor: pointer; font-size: 13px; color: #cdd4df; }
+    .rangeval { color: #7f8a9c; font-size: 12px; }
+    #partial { min-height: 30px; color: #9fb2d6; font-size: 18px; font-style: italic; }
+    .final { padding: 11px 13px; border-radius: 9px; background: #12161d; border: 1px solid #232935; margin-bottom: 8px; }
+    .final .txt { font-size: 18px; }
+    .final .match { color: #3ecf8e; font-size: 14px; margin-top: 3px; }
+    .final .meta { color: #7f8a9c; font-size: 12px; margin-top: 3px; }
+    #finals { max-height: 300px; overflow: auto; }
+    #logs { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #7f8a9c; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+    .hint { color: #6b7686; font-size: 11px; margin-top: 2px; }
+    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #232935; color: #aab2c0; }
+    input[type=range] { width: 100%; }
+    .miclive { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    .meter.mini { height: 10px; }
+    .dot { width: 11px; height: 11px; border-radius: 50%; background: #3a4150; flex: none; transition: background .1s; }
+    .dot.on { background: #3ecf8e; box-shadow: 0 0 0 0 rgba(62,207,142,.6); animation: pulse 1s infinite; }
+    @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(62,207,142,.55); } 70% { box-shadow: 0 0 0 8px rgba(62,207,142,0); } 100% { box-shadow: 0 0 0 0 rgba(62,207,142,0); } }
+    .micstate { font-size: 12px; color: #7f8a9c; min-width: 92px; }
+    textarea { width: 100%; min-height: 84px; font: 13px ui-monospace, Consolas, monospace; background: #1e2430; color: #e6e9ef; border: 1px solid #313a4a; border-radius: 8px; padding: 8px; resize: vertical; }
+  </style>
+</head>
+<body>
+  <h1>Voice Search Sandbox — офлайн RU ASR для киосков</h1>
+  <div class="sub">Голосовой поиск: нажать «Говорить» → сказать запрос → «Стоп». A/B: GigaAM-v3 (offline, точность) vs T-one (потоковый, live). Оптимизировано под плохой микрофон в корпусе.</div>
+
+  <div class="grid">
+    <!-- ЛЕВАЯ КОЛОНКА -->
+    <div>
+      <div class="card">
+        <div class="row" style="margin-bottom:12px">
+          <label>Движок:</label>
+          <select id="engine" style="max-width:340px"></select>
+          <span id="engineInfo" class="pill"></span>
+        </div>
+        <div class="row">
+          <button id="talk" class="primary" disabled>🎤 Говорить</button>
+          <div class="meter"><i id="meter"></i></div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button id="fileBtn" disabled>📁 Распознать из файла</button>
+          <input type="file" id="file" accept="audio/*" style="display:none" />
+          <button id="save" disabled>💾 Сохранить запись .wav</button>
+        </div>
+        <div class="hint" style="margin-top:6px">файл (.wav/.mp3/.ogg…) распознаётся тем же движком — удобно для повторяемых тестов</div>
+        <audio id="player" controls style="width:100%;margin-top:10px;display:none"></audio>
+        <div id="playHint" class="hint" style="margin-top:4px"></div>
+      </div>
+
+      <div class="card">
+        <h2>Частичный результат (live)</h2>
+        <div id="partial"></div>
+      </div>
+
+      <div class="card">
+        <h2>Результаты</h2>
+        <div id="finals"></div>
+      </div>
+
+      <div class="card">
+        <h2>Лог</h2>
+        <div id="logs"></div>
+      </div>
+    </div>
+
+    <!-- ПРАВАЯ КОЛОНКА: НАСТРОЙКИ -->
+    <div>
+      <div class="card">
+        <h2>Микрофон / фронтенд (под плохой мик)</h2>
+        <div class="field">
+          <label>Устройство ввода</label>
+          <select id="mic"></select>
+          <div class="miclive">
+            <span id="micDot" class="dot"></span>
+            <div class="meter mini"><i id="micMeter"></i></div>
+            <span id="micState" class="micstate">нет сигнала</span>
+          </div>
+        </div>
+        <label class="chk"><input type="checkbox" id="ns"> WebRTC-шумоподавление</label>
+        <label class="chk"><input type="checkbox" id="agc"> Авто-усиление (AGC)</label>
+        <label class="chk"><input type="checkbox" id="ec"> Эхоподавление</label>
+        <label class="chk"><input type="checkbox" id="comp"> Компрессор (ровный уровень)</label>
+        <div class="field" style="margin-top:10px">
+          <label>High-pass фильтр: <span id="hpVal" class="rangeval"></span></label>
+          <input type="range" id="hp" min="0" max="300" step="10">
+          <div class="hint">срезает гул/резонанс корпуса на низах</div>
+        </div>
+        <div class="field">
+          <label>Усиление (gain): <span id="gainVal" class="rangeval"></span></label>
+          <input type="range" id="gain" min="1" max="6" step="0.5">
+          <div class="hint">поднять тихий сигнал из корпуса</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Движок</h2>
+        <label class="chk"><input type="checkbox" id="rt"> GigaAM: текст по ходу речи (псевдо-realtime)</label>
+        <div class="hint" style="margin-bottom:10px">периодически пере-распознаёт накопленное — «живой» текст ценой доп. нагрузки CPU</div>
+        <div class="field">
+          <label>Потоки CPU: <span id="thrVal" class="rangeval"></span></label>
+          <input type="range" id="threads" min="1" max="8" step="1">
+          <div class="hint">i5-10400: 4 — баланс, оставить ядра киоску</div>
+        </div>
+        <div class="field">
+          <label>T-one: тишина до финала, с: <span id="r2Val" class="rangeval"></span></label>
+          <input type="range" id="r2" min="0.3" max="2.5" step="0.1">
+          <div class="hint">меньше = быстрее финализирует короткий запрос</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Подгон под каталог (kiosk)</h2>
+        <label class="chk"><input type="checkbox" id="vocabOn"> Сопоставлять с позициями каталога</label>
+        <div class="hint" style="margin-bottom:8px">на плохом звуке подтягивает распознанное к ближайшей позиции меню</div>
+        <textarea id="vocab" placeholder="по одной позиции в строке"></textarea>
+        <div class="row" style="margin-top:8px">
+          <button id="vocabExport">⬇ Экспорт JSON</button>
+          <button id="vocabImport">⬆ Импорт JSON</button>
+          <input type="file" id="vocabFile" accept="application/json,.json" style="display:none" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

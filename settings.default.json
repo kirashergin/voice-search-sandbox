@@ -1,0 +1,38 @@
+{
+  "engine": "gigaam-v3",
+  "numThreads": 4,
+
+  "offlineRealtime": true,
+  "offlineInterimMs": 500,
+
+  "frontend": {
+    "browserNoiseSuppression": true,
+    "browserAutoGainControl": true,
+    "browserEchoCancellation": true,
+    "highpassHz": 120,
+    "gain": 2.0,
+    "compressor": true
+  },
+
+  "tone": {
+    "enableEndpoint": true,
+    "rule1MinTrailingSilence": 2.4,
+    "rule2MinTrailingSilence": 0.8,
+    "rule3MinUtteranceLength": 20
+  },
+
+  "kiosk": {
+    "vocabularyMatch": true,
+    "maxMatches": 3,
+    "vocabulary": [
+      "меню",
+      "бургер",
+      "картофель фри",
+      "кофе",
+      "чай",
+      "мороженое",
+      "оплата картой",
+      "позвать оператора"
+    ]
+  }
+}
